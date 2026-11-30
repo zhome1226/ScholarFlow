@@ -1,13 +1,13 @@
-import { useState, useMemo, useEffect, useId } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Search, Loader2, AlertCircle, Layers,
-  BookOpen, Plus, Sparkles, Tag, X, User, Check, CheckSquare, Square, Download,
+  BookOpen, Plus, Sparkles, Tag, X, User, CheckSquare, Square, Download,
 } from 'lucide-react';
-import { api, type SearchResult, type SearchHit } from '../lib/api';
+import { api, type SearchResult, type SearchHit, type Capabilities } from '../lib/api';
+import { useReadPapers } from '../hooks/useReadPapers';
+import { useRefreshLibrary } from '../hooks/usePapers';
 import { PageHeader } from '../components/PageHeader';
 import { DoiLink, normalizeDoi } from '../components/DoiLink';
-import { PaperPreviewDialog } from '../components/PaperPreviewDialog';
-import { useRefreshLibrary } from '../hooks/usePapers';
 
 // 数据源配置（聚合数据库 + 细分期刊源）
 const SOURCES = [
@@ -55,15 +55,6 @@ const OPENALEX_PREPRINT_SOURCES = [
 ];
 
 type SearchMode = 'keyword' | 'natural';
-const PREVIEW_HISTORY_KEY = 'scholarflow_previewed_papers_v1';
-
-function getPreviewKey(hit: SearchHit): string {
-  const doi = normalizeDoi(hit.doi).toLowerCase();
-  if (doi) return `doi:${doi}`;
-  if (hit.pmid) return `pmid:${hit.pmid.replace(/\/$/, '').split('/').pop()}`;
-  if (hit.pmcid) return `pmcid:${hit.pmcid.replace(/\/$/, '').split('/').pop()?.toUpperCase()}`;
-  return getHitKey(hit);
-}
 
 function getHitKey(hit: SearchHit): string {
   const doi = normalizeDoi(hit.doi).toLowerCase();
@@ -76,10 +67,12 @@ function getHitKey(hit: SearchHit): string {
 
 interface SearchPageProps {
   onSelectPaper?: (paperId: number) => void;
+  capabilities: Capabilities;
 }
 
-export function SearchPage({ onSelectPaper }: SearchPageProps) {
+export function SearchPage({ onSelectPaper, capabilities }: SearchPageProps) {
   const refreshLibrary = useRefreshLibrary();
+  const { isRead, markRead } = useReadPapers();
   const [mode, setMode] = useState<SearchMode>('natural');
   const [query, setQuery] = useState('');
   const [naturalQuery, setNaturalQuery] = useState('');
@@ -105,15 +98,12 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
     sources: Record<string, { done: boolean; count: number; error?: string }>;
   } | null>(null);
   const [detailHit, setDetailHit] = useState<SearchHit | null>(null);
-  const [previewedKeys, setPreviewedKeys] = useState<Set<string>>(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem(PREVIEW_HISTORY_KEY) || '[]');
-      return new Set(Array.isArray(saved) ? saved.filter((key) => typeof key === 'string') : []);
-    } catch { return new Set(); }
-  });
+  const detailDialogRef = useRef<HTMLDialogElement>(null);
+  const [cacheNote, setCacheNote] = useState('');
 
   // ---- localStorage 持久化：关闭网页后重新打开恢复检索结果 ----
   const STORAGE_KEY = 'scholarflow_search_state';
+  const BACKEND_NAMESPACE = 'original-ui-v2-local-reading';
 
   // 恢复上次检索状态
   useEffect(() => {
@@ -133,7 +123,19 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         if (state.author) setAuthor(state.author);
         if (state.journal) setJournal(state.journal);
         if (state.language) setLanguage(state.language);
-        if (state.result) setResult(state.result);
+        if (state.result) {
+          if (state.backend_namespace === BACKEND_NAMESPACE) {
+            setResult(state.result);
+          } else {
+            setResult({
+              ...state.result,
+              results: Array.isArray(state.result.results) ? state.result.results.map((hit: SearchHit) => ({
+                ...hit, in_library: false, paper_id: null, library_status: null,
+              })) : [],
+            });
+            setCacheNote('已保留旧检索缓存和条件；旧文库ID关联已重置。请重新入库核对，避免打开错误文献；不会下载或处理全文。');
+          }
+        }
       }
     } catch {
       // 解析失败则忽略
@@ -145,6 +147,7 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
     if (!result) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        backend_namespace: BACKEND_NAMESPACE,
         mode,
         query,
         naturalQuery,
@@ -164,26 +167,22 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
     }
   }, [result, mode, query, naturalQuery, sources, maxResults, countMode, maxTotal, sortBy, sortOrder, author, journal, language]);
 
-  useEffect(() => {
-    try { localStorage.setItem(PREVIEW_HISTORY_KEY, JSON.stringify([...previewedKeys].slice(-2000))); }
-    catch { /* 本次打开期间仍保留预览状态 */ }
-  }, [previewedKeys]);
-
-  const handleCardClick = (hit: SearchHit) => {
-    const key = getPreviewKey(hit);
+  // 点击卡片 → 显示元数据模态框
+  const handleCardClick = useCallback((hit: SearchHit) => {
     setDetailHit(hit);
-    setPreviewedKeys((prev) => prev.has(key) ? prev : new Set([...prev, key]));
-  };
+    markRead(hit);
+  }, [markRead]);
+
+  useEffect(() => {
+    const dialog = detailDialogRef.current;
+    if (detailHit && dialog && !dialog.open) dialog.showModal();
+  }, [detailHit]);
 
   const toggleSource = (value: string) => {
     setSources((prev) => {
       const next = prev.includes(value)
         ? prev.filter((s) => s !== value)
         : [...prev, value];
-      // 当选中的源不全部支持期刊筛选时，清空期刊
-      if (!next.every((s) => JOURNAL_CAPABLE.has(s))) {
-        setJournal('');
-      }
       return next;
     });
   };
@@ -201,6 +200,21 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
   );
 
   const handleSearch = async () => {
+    if (loading || !capabilities.search) return;
+    if (author.trim() || journal.trim() || language || openalexSources.length) {
+      setError('当前后端尚不支持作者、期刊、语言或预印本过滤。旧条件已保留，请先手动清除下方提示中的筛选，再检索；不会静默忽略。');
+      return;
+    }
+    const requestedCount = countMode === 'total' ? maxTotal : maxResults;
+    if (requestedCount < 1 || requestedCount > 100) {
+      setError('当前单次检索最多100篇，请在原篇数选择框中选择不超过100的数量。');
+      return;
+    }
+    const unsupportedSources = sources.filter((source) => !capabilities.sources.includes(source));
+    if (unsupportedSources.length) {
+      setError(`以下数据源尚未接入：${unsupportedSources.join('、')}。请手动取消这些来源后重试；检索主题和过滤条件未更改。`);
+      return;
+    }
     const hasKeyword = mode === 'natural' ? naturalQuery.trim() : query.trim();
     if ((!hasKeyword && !author.trim()) || sources.length === 0) return;
 
@@ -239,6 +253,7 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
   };
 
   const handleImport = async (hit: SearchHit) => {
+    if (!capabilities.import) { setError('元数据入库尚未启用。'); return; }
     const key = getHitKey(hit);
     if (importingIds.has(key)) return;
 
@@ -261,9 +276,20 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         license: hit.license,
         is_open_access: hit.is_open_access,
         domain_score: hit.domain_score,
+        origins: hit.origins,
+        conflicts: hit.conflicts,
+        run_id: hit.run_id ?? result?.run_id,
+        source_run: hit.source_run,
+        tags: hit.tags,
+        screening: hit.screening,
+        decision: hit.decision,
+        reason_code: hit.reason_code,
+        rationale: hit.rationale,
+        evidence_quote: hit.evidence_quote,
+        basis: hit.basis,
       });
 
-      // 入库成功后立即更新 UI 状态（不等流水线）
+      // 按标识关联结果，同标题不互相覆盖；不触发全文流水线。
       setImportedIds((prev) => new Set(prev).add(key));
       setResult((current) => current && ({
         ...current,
@@ -271,7 +297,9 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
           ? { ...r, in_library: true, paper_id: importResult.paper_id, library_status: importResult.status }
           : r),
       }));
-      void refreshLibrary();
+
+      // 入库仅保存元数据，不自动下载、翻译或处理全文。
+      await refreshLibrary();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -309,16 +337,17 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
   };
 
   const handleBatchImport = async () => {
+    if (!capabilities.import) { setError('元数据入库尚未启用。'); return; }
     if (!result || selectedHitKeys.size === 0) return;
-    setBatchImporting(true);
-    setError('');
-
     const selectedHits = sortedResults.filter(
       (h) => selectedHitKeys.has(getHitKey(h))
     );
     const toImport = selectedHits.filter(
       (h) => !importedIds.has(getHitKey(h)) && !h.in_library
     );
+    if (!toImport.length) return;
+    setBatchImporting(true);
+    setError('');
 
     try {
       const batchResult = await api.importPapersBatch(
@@ -338,10 +367,21 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
           license: h.license,
           is_open_access: h.is_open_access,
           domain_score: h.domain_score,
+          origins: h.origins,
+          conflicts: h.conflicts,
+          run_id: h.run_id ?? result.run_id,
+          source_run: h.source_run,
+          tags: h.tags,
+          screening: h.screening,
+          decision: h.decision,
+          reason_code: h.reason_code,
+          rationale: h.rationale,
+          evidence_quote: h.evidence_quote,
+          basis: h.basis,
         }))
       );
 
-      // 更新 UI 状态
+      // 接口按请求顺序返回每条状态，不能按服务器返回的标题回填 ID。
       const importedByKey = new Map<string, (typeof batchResult.results)[number]>();
       batchResult.results.forEach((item, index) => {
         if (item.success && item.paper_id != null && toImport[index]) {
@@ -354,12 +394,11 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         ...current,
         results: current.results.map((hit) => {
           const item = importedByKey.get(getHitKey(hit));
-          return item ? { ...hit, in_library: true, paper_id: item.paper_id ?? null,
-                          library_status: item.status || 'metadata_only' } : hit;
+          return item ? { ...hit, in_library: true, paper_id: item.paper_id ?? null, library_status: item.status ?? 'metadata_only' } : hit;
         }),
       }));
 
-      if (batchResult.success_count > 0) void refreshLibrary();
+      await refreshLibrary();
 
       if (batchResult.failed_count > 0) {
         setError(`${batchResult.success_count} 篇入库成功，${batchResult.failed_count} 篇失败`);
@@ -389,7 +428,7 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         if (aHas !== bHas) return aHas ? -1 : 1;
         return desc ? by - ay : ay - by;
       });
-    } else {
+    } else if (list.some((hit) => hit.score_available === true)) {
       list.sort((a, b) => desc ? b.domain_score - a.domain_score : a.domain_score - b.domain_score);
     }
     return list;
@@ -436,11 +475,14 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
       <div className="flex flex-wrap gap-2 mb-4">
         {SOURCES.map((s) => {
           const active = sources.includes(s.value);
+          const supported = capabilities.sources.includes(s.value);
           return (
             <button
               key={s.value}
+              disabled={!capabilities.search || (!supported && !active)}
+              title={!supported ? (active ? '该来源未接入；点击可取消旧选择' : '该来源尚未接入') : s.label}
               onClick={() => toggleSource(s.value)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all border ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all border disabled:opacity-40 disabled:cursor-not-allowed ${
                 active
                   ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                   : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-300 hover:text-indigo-600'
@@ -455,16 +497,21 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         })}
       </div>
 
+      <p className="text-[11px] text-gray-400 mb-4">已接来源以可用按钮为准；自然语言采用规则解析。检索及预览不自动调用付费模型、翻译或下载，入库仅保存元数据。已读标记仅保存在当前浏览器。</p>
+      {cacheNote && <p role="status" className="text-xs text-amber-700 mb-4">{cacheNote}</p>}
+
       {/* 搜索栏 */}
       <div className="flex gap-2 mb-3">
         <div className="relative flex-1">
           <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
             value={author}
+            disabled
+            title="作者筛选尚未接入；已有条件请用右侧清除按钮移除"
             onChange={(e) => setAuthor(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-            placeholder="按作者筛选（可选），如 Geoffrey Hinton"
-            className="w-full pl-10 pr-8 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-colors"
+            placeholder="作者筛选暂未接入"
+            className="w-full pl-10 pr-8 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           />
           {author && (
             <button
@@ -488,8 +535,10 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         ].map((opt) => (
           <button
             key={opt.value}
+            disabled={opt.value !== ''}
+            title={opt.value !== '' ? '语言过滤尚未接入；当前不限语言' : '不限语言；可清除旧条件'}
             onClick={() => setLanguage(opt.value)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all border ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all border disabled:opacity-40 disabled:cursor-not-allowed ${
               language === opt.value
                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                 : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-300 hover:text-indigo-600'
@@ -505,8 +554,10 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
       <div className="flex gap-2 mb-3">
         <select
           value={JOURNAL_PRESETS.some((j) => j.value === journal) ? journal : ''}
+          disabled
+          title="期刊筛选尚未接入"
           onChange={(e) => setJournal(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-colors"
+          className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {JOURNAL_PRESETS.map((j) => (
             <option key={j.value} value={j.value}>{j.label}</option>
@@ -514,9 +565,11 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         </select>
         <input
           value={journal}
+          disabled
+          title="期刊筛选尚未接入；已有条件可手动清除"
           onChange={(e) => setJournal(e.target.value)}
-          placeholder="或输入自定义期刊名..."
-          className="flex-1 px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 placeholder-gray-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-colors"
+          placeholder="期刊筛选暂未接入"
+          className="flex-1 px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 placeholder-gray-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         />
         {journal && (
           <button
@@ -539,6 +592,8 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
           return (
             <button
               key={ps.value}
+              disabled={!active}
+              title="预印本过滤尚未接入；旧选择可以手动取消"
               onClick={() => setOpenalexSources((prev) =>
                 prev.includes(ps.value) ? prev.filter((v) => v !== ps.value) : [...prev, ps.value]
               )}
@@ -561,6 +616,13 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
           </button>
         )}
       </div>
+      )}
+
+      {(author.trim() || journal.trim() || language || openalexSources.length > 0) && (
+        <div role="status" className="text-xs text-amber-700 mb-3 flex items-center gap-2">
+          <span>旧作者/期刊/语言/预印本条件尚未支持，已保留；清除后才能检索。</span>
+          <button onClick={() => { setAuthor(''); setJournal(''); setLanguage(''); setOpenalexSources([]); setError(''); }} className="shrink-0 underline">清除这些筛选</button>
+        </div>
       )}
 
       {/* 搜索栏 */}
@@ -621,14 +683,14 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
               className="px-2 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 focus:outline-none focus:border-indigo-500"
             >
               {[10, 20, 30, 50, 100, 200].map((n) => (
-                <option key={n} value={n}>共 {n} 篇</option>
+                <option key={n} value={n} disabled={n > 100}>共 {n} 篇{n > 100 ? '（暂不可用）' : ''}</option>
               ))}
             </select>
           )}
         </div>
         <button
           onClick={handleSearch}
-          disabled={loading || (!query.trim() && !naturalQuery.trim() && !author.trim()) || sources.length === 0}
+          disabled={!capabilities.search || loading || (!query.trim() && !naturalQuery.trim() && !author.trim()) || sources.length === 0}
           className="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium flex items-center gap-2 transition-colors"
         >
           {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
@@ -686,7 +748,7 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         <div className="flex items-center gap-3 mb-4">
           <span className="text-xs text-gray-500">排序：</span>
           {[
-            { value: 'relevance', label: '相关度' },
+            { value: 'relevance', label: result.results.some((hit) => hit.score_available === true) ? '相关度' : '检索顺序' },
             { value: 'year', label: '发表时间' },
           ].map((opt) => (
             <button
@@ -738,7 +800,8 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
           <div className="flex-1" />
           <button
             onClick={handleBatchImport}
-            disabled={selectedHitKeys.size === 0 || batchImporting}
+            disabled={!capabilities.import || selectedHitKeys.size === 0 || batchImporting}
+            title="仅保存文献信息，不下载或处理全文"
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             {batchImporting ? (
@@ -760,7 +823,7 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
               <div className="flex items-center gap-2 mb-2">
                 <Sparkles className="w-4 h-4 text-indigo-500" />
                 <span className="text-xs font-medium text-indigo-700 uppercase tracking-wide">
-                  LLM 提取的关键词
+                  规则解析的关键词
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -783,10 +846,23 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
 
           {/* 统计卡片 */}
           <div className="grid grid-cols-3 gap-3 mb-6">
-            <StatBox label="检索到" value={result.retrieved_count} color="text-gray-900" />
+            <StatBox label="本次取回" value={result.retrieved_count} color="text-gray-900" />
             <StatBox label="去重后" value={result.deduplicated_count} color="text-purple-600" icon={<Layers className="w-3.5 h-3.5" />} />
             <StatBox label="展示结果" value={result.results.length} color="text-indigo-600" />
           </div>
+
+          {(result.coverage?.length || result.notes?.length) ? (
+            <div className="text-xs text-gray-500 space-y-1 mb-4">
+              {result.coverage?.map((item) => (
+                <p key={item.source}>
+                  {SOURCES.find((source) => source.value === item.source)?.label || item.source}：
+                  来源报告命中 {item.total_hits ?? '未确认'}；本次取回 {item.fetched}；当前列表含 {item.returned}
+                  {item.truncated ? '（未取全）' : ''}
+                </p>
+              ))}
+              {result.notes?.map((note, index) => <p key={index}>{note}</p>)}
+            </div>
+          ) : null}
 
           {/* 错误信息 */}
           {result.errors.length > 0 && (
@@ -815,12 +891,15 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
                   rank={i + 1}
                   importing={importingIds.has(getHitKey(hit))}
                   imported={importedIds.has(getHitKey(hit)) || hit.in_library}
-                  previewed={previewedKeys.has(getPreviewKey(hit))}
+                  read={isRead(hit)}
+                  canImport={capabilities.import}
+                  canView={capabilities.library}
                   selected={selectedHitKeys.has(getHitKey(hit))}
                   onToggleSelect={() => toggleSelectHit(hit)}
                   onImport={() => handleImport(hit)}
-                  onView={() => hit.paper_id && onSelectPaper?.(hit.paper_id)}
+                  onView={() => { if (hit.paper_id && capabilities.library) { markRead(hit); onSelectPaper?.(hit.paper_id); } }}
                   onClick={() => handleCardClick(hit)}
+                  onRead={() => markRead(hit)}
                 />
               ))}
             </div>
@@ -834,7 +913,49 @@ export function SearchPage({ onSelectPaper }: SearchPageProps) {
         </div>
       )}
 
-      {detailHit && <PaperPreviewDialog hit={detailHit} onClose={() => setDetailHit(null)} />}
+      {/* 元数据模态框 */}
+      {detailHit && (
+        <dialog ref={detailDialogRef} aria-labelledby="paper-preview-heading" onClose={() => setDetailHit(null)}
+          onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+          className="paper-preview-dialog fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white shadow-xl animate-fade-in">
+          <div>
+            <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-2xl">
+              <h3 id="paper-preview-heading" className="text-sm font-semibold text-gray-900 pr-4">文献详情</h3>
+              <form method="dialog">
+                <button aria-label="关闭文献详情"
+                  className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors">
+                  <X aria-hidden="true" className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+            <div className="px-6 py-4 space-y-4">
+              <h4 className="text-base font-semibold text-gray-900 leading-snug">{detailHit.title}</h4>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                {detailHit.authors && detailHit.authors.length > 0 && (
+                  <div className="col-span-2"><span className="text-gray-400">作者：</span><span className="text-gray-700">{detailHit.authors.join(', ')}</span></div>
+                )}
+                {detailHit.year && <div><span className="text-gray-400">年份：</span><span className="text-gray-700">{detailHit.year}</span></div>}
+                <div><span className="text-gray-400">期刊：</span><span className="text-gray-700 italic">{detailHit.journal?.trim() || '未提供'}</span></div>
+                {detailHit.doi && <div className="col-span-2"><span className="text-gray-400">DOI：</span><DoiLink doi={detailHit.doi} /></div>}
+                <div><span className="text-gray-400">来源：</span><span className="text-gray-700">{detailHit.source}</span></div>
+                {detailHit.is_open_access === 1 && <div><span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-600 border border-emerald-100">开放获取</span></div>}
+              </div>
+              {detailHit.abstract && (
+                <div>
+                  <h5 className="text-xs font-medium text-gray-500 mb-2 uppercase tracking-wide">摘要（原文）</h5>
+                  <p className="text-sm text-gray-700 leading-relaxed">{detailHit.abstract}</p>
+                </div>
+              )}
+              {detailHit.abstract && (
+                <div>
+                  <h5 className="text-xs font-medium text-gray-500 mb-2 uppercase tracking-wide">中文翻译</h5>
+                  <p className="text-sm text-gray-400 italic">{/[\u4e00-\u9fff]/.test(detailHit.abstract) ? '摘要含中文；未进行自动翻译。' : '摘要翻译尚未启用；本次预览未调用模型。'}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </dialog>
+      )}
     </div>
   );
 }
@@ -848,25 +969,30 @@ function PaperCard({
   rank,
   importing,
   imported,
-  previewed,
+  read,
+  canImport,
+  canView,
   selected,
   onToggleSelect,
   onImport,
   onView,
   onClick,
+  onRead,
 }: {
   hit: SearchHit;
   rank: number;
   importing: boolean;
   imported: boolean;
-  previewed: boolean;
+  read: boolean;
+  canImport: boolean;
+  canView: boolean;
   selected: boolean;
   onToggleSelect: () => void;
   onImport: () => void;
   onView: () => void;
   onClick: () => void;
+  onRead: () => void;
 }) {
-  const previewStatusId = useId();
   return (
     <div
       onClick={(event) => {
@@ -874,7 +1000,7 @@ function PaperCard({
         event.currentTarget.querySelector<HTMLButtonElement>('h3 button')?.focus();
         onClick();
       }}
-      className="rounded-xl border border-gray-200 bg-white p-4 hover:shadow-sm hover:border-indigo-200 transition-all cursor-pointer">
+      className={`rounded-xl border border-gray-200 bg-white p-4 hover:shadow-sm hover:border-indigo-200 transition-all cursor-pointer ${read ? 'opacity-65' : ''}`}>
       <div className="flex items-start gap-3">
         {/* 多选框 */}
         {!imported && (
@@ -899,19 +1025,12 @@ function PaperCard({
         <div className="flex-1 min-w-0">
           {/* 标题 */}
           <div className="flex items-start gap-2 mb-1">
-            <h3 className="min-w-0 flex-1 text-sm leading-snug">
-              <button type="button" aria-haspopup="dialog" onClick={onClick}
-                aria-describedby={previewed ? previewStatusId : undefined}
-                className={`cursor-pointer text-left hover:underline ${previewed ? 'font-normal text-gray-500' : 'font-semibold text-gray-900'}`}>
+            <h3 className={`text-sm font-medium leading-snug flex-1 ${read ? 'text-gray-500' : 'text-gray-900'}`}>
+              <button type="button" onClick={onClick} aria-haspopup="dialog" className="cursor-pointer text-left hover:underline">
                 {hit.title}
               </button>
             </h3>
-            {previewed && (
-              <span id={previewStatusId} className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2 text-xs font-semibold text-slate-700">
-                <Check aria-hidden="true" className="h-3.5 w-3.5" />
-                已预览
-              </span>
-            )}
+            {read && <span className="text-[10px] text-gray-400 shrink-0">已读</span>}
             {hit.is_open_access === 1 && (
               <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-600 border border-emerald-100">
                 OA
@@ -922,7 +1041,7 @@ function PaperCard({
           {/* 元信息 */}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-500 mb-2">
             {hit.year && <span>{hit.year}</span>}
-            <span className="break-words text-gray-700">期刊：{hit.journal?.trim() || '未提供'}</span>
+            <span className="break-words">期刊：{hit.journal?.trim() || '未提供'}</span>
             {hit.source && <span className="text-gray-400">{hit.source}</span>}
             {hit.tags && hit.tags.length > 0 && hit.tags.map((tag) => (
               <span key={tag} className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
@@ -956,11 +1075,11 @@ function PaperCard({
           <div className="flex items-center gap-2 mt-2">
             {/* 评分 */}
             <span className="text-[11px] text-gray-400">
-              评分: <span className="font-mono text-indigo-600">{hit.domain_score.toFixed(2)}</span>
+              评分: <span className="font-mono text-gray-500">{hit.score_available === true && Number.isFinite(hit.domain_score) ? hit.domain_score.toFixed(2) : '未评分'}</span>
             </span>
 
             {/* DOI 链接 */}
-            {hit.doi && <span className="min-w-0 text-[11px]"><DoiLink doi={hit.doi} /></span>}
+            {hit.doi && <span className="min-w-0 text-[11px]"><DoiLink doi={hit.doi} onOpen={onRead} /></span>}
 
             <div className="flex-1" />
 
@@ -968,7 +1087,7 @@ function PaperCard({
             {imported ? (
               <button
                 onClick={(e) => { e.stopPropagation(); onView(); }}
-                disabled={!hit.paper_id}
+                disabled={!canView || !hit.paper_id}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-100 hover:bg-emerald-100 disabled:opacity-40 transition-colors"
               >
                 <BookOpen className="w-3 h-3" />
@@ -977,7 +1096,8 @@ function PaperCard({
             ) : (
               <button
                 onClick={(e) => { e.stopPropagation(); onImport(); }}
-                disabled={importing}
+                disabled={!canImport || importing}
+                title="仅保存元数据，不下载或处理全文"
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 transition-colors"
               >
                 {importing ? (

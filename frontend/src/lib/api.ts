@@ -6,7 +6,36 @@
 // 类型定义
 // ============================================================
 
-export interface Paper {
+export interface PaperProvenance {
+  origins?: Array<{ source: string; native_id: string; query_id: string; [key: string]: unknown }>;
+  conflicts?: string[];
+  run_id?: string;
+  source_run?: string;
+  tags?: string[];
+  decision?: 'include' | 'exclude' | 'defer';
+  reason_code?: string;
+  rationale?: string;
+  evidence_quote?: string;
+  basis?: string;
+  screening?: {
+    decision: 'include' | 'exclude' | 'defer';
+    reason_code?: string;
+    rationale?: string;
+    evidence_quote?: string;
+    basis?: string;
+  };
+}
+
+export interface LocalFulltext {
+  has_pdf?: boolean;
+  has_text?: boolean;
+  fulltext_state?: string | null;
+  pipeline_step?: string | null;
+  pipeline_error?: string | null;
+  chunks_count?: number;
+}
+
+export interface Paper extends PaperProvenance, LocalFulltext {
   id: number;
   title: string;
   doi: string | null;
@@ -15,6 +44,7 @@ export interface Paper {
   year: number | null;
   status: string;
   domain_score: number;
+  score_available?: boolean;
   journal: string | null;
   authors_json: string | null;
   abstract?: string | null;
@@ -25,19 +55,13 @@ export interface Paper {
   is_open_access?: number;
   local_pdf_path?: string | null;
   local_text_path?: string | null;
-  has_pdf: boolean;
-  is_processing: boolean;
-  pipeline_step?: string | null;
-  pipeline_error?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
 
 export interface PaperResponse {
   papers: Paper[];
-  total: number;
-  limit: number;
-  offset: number;
+  total?: number;
 }
 
 export interface Stat {
@@ -47,7 +71,6 @@ export interface Stat {
 
 export interface StatsResponse {
   papers_total: number;
-  processing_count: number;
   chunks_total: number;
   paper_status: Stat[];
 }
@@ -63,7 +86,7 @@ export interface Source {
 }
 
 // 新版检索结果（search_only 模式）
-export interface SearchHit {
+export interface SearchHit extends PaperProvenance {
   title: string;
   abstract: string | null;
   authors: string[] | null;
@@ -80,6 +103,7 @@ export interface SearchHit {
   is_open_access: number;
   citation_count: number | null;
   domain_score: number;
+  score_available?: boolean;
   in_library: boolean;
   paper_id: number | null;
   library_status: string | null;
@@ -87,6 +111,16 @@ export interface SearchHit {
 }
 
 export interface SearchResult {
+  run_id?: string;
+  notes?: string[];
+  coverage?: Array<{
+    source: string;
+    total_hits: number | null;
+    fetched: number;
+    returned: number;
+    truncated: boolean;
+    status: string;
+  }>;
   query: string;
   sources: string[];
   retrieved_count: number;
@@ -117,8 +151,34 @@ export interface HealthInfo {
   status: string;
   version: string;
   llm: { provider: string; model: string; status: string };
-  embedding: { provider: string; model: string };
+  embedding: { provider: string; model: string; status?: string };
 }
+
+export interface Capabilities {
+  search: boolean;
+  library: boolean;
+  import: boolean;
+  export: boolean;
+  translate: boolean;
+  process: boolean;
+  process_batch?: boolean;
+  pdf: boolean;
+  pdf_page_preview?: boolean;
+  text_search?: boolean;
+  agent: boolean;
+  ask: boolean;
+  review: boolean;
+  delete: boolean;
+  upload_pdf: boolean;
+  sources: string[];
+  notes?: string[] | string;
+}
+
+export const DISABLED_CAPABILITIES: Capabilities = {
+  search: false, library: false, import: false, export: false,
+  translate: false, process: false, pdf: false, agent: false,
+  ask: false, review: false, delete: false, upload_pdf: false, sources: [],
+};
 
 export interface ImportResult {
   paper_id: number;
@@ -128,7 +188,7 @@ export interface ImportResult {
   message: string;
 }
 
-export interface ProcessResult {
+export interface ProcessResult extends LocalFulltext {
   paper_id: number;
   title: string;
   status: string;
@@ -162,13 +222,33 @@ export interface AgentSessionDetail {
   }>;
 }
 
-export type PaperDetail = Paper;
+export interface PaperDetail extends PaperProvenance, LocalFulltext {
+  id: number;
+  title: string;
+  abstract: string | null;
+  doi: string | null;
+  year: number | null;
+  journal: string | null;
+  status: string;
+  domain_score: number;
+  score_available?: boolean;
+  local_pdf_path: string | null;
+  local_text_path: string | null;
+  authors_json: string | null;
+}
 
 export interface PaperText {
   paper_id: number;
   paper_title: string;
   total_chunks: number;
   full_text: string;
+  pages?: Array<{ page: number; text: string }>;
+}
+
+export interface PaperTextHit {
+  page: number;
+  chunk_index: number;
+  text: string;
 }
 
 // ============================================================
@@ -186,9 +266,12 @@ async function post<T>(url: string, body: Record<string, unknown>): Promise<T> {
   return data as T;
 }
 
-async function get<T>(url: string): Promise<T> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`请求失败 (${res.status})`);
+async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `请求失败 (${res.status})`);
+  }
   return (await res.json()) as T;
 }
 
@@ -204,8 +287,10 @@ async function del<T>(url: string): Promise<T> {
 
 export const api = {
   health: () => get<HealthInfo>('/health'),
+  capabilities: () => get<Capabilities>('/capabilities'),
   stats: () => get<StatsResponse>('/stats'),
   papers: (limit = 50, offset = 0) => get<PaperResponse>(`/papers?limit=${limit}&offset=${offset}`),
+  exportUrl: (format: 'csv' | 'ris' | 'jsonl') => `/papers/export/${format}`,
 
   // 新版检索：支持 natural_query
   search: (params: {
@@ -263,15 +348,14 @@ export const api = {
 
       for (const line of lines) {
         if (line.startsWith('data: ')) {
-          try {
-            const data = JSON.parse(line.slice(6));
-            if (data.type === 'progress') {
-              onProgress(data.current, data.total, data.source, data.source_count ?? 0);
-            } else if (data.type === 'result') {
-              return data as SearchResult;
-            }
-          } catch {
-            // 跳过无法解析的行
+          let data;
+          try { data = JSON.parse(line.slice(6)); } catch { continue; }
+          if (data.type === 'progress') {
+            onProgress(data.current, data.total, data.source, data.source_count ?? 0);
+          } else if (data.type === 'result') {
+            return data as SearchResult;
+          } else if (data.type === 'error') {
+            throw new Error(data.detail || data.message || '检索失败');
           }
         }
       }
@@ -296,13 +380,13 @@ export const api = {
     license?: string | null;
     is_open_access?: number;
     domain_score?: number;
-  }) => post<ImportResult>('/papers/import', paper),
+  } & PaperProvenance) => post<ImportResult>('/papers/import', { ...paper }),
 
-  // 触发后台流水线
+  // 显式处理已关联的本地 PDF
   processPaper: (paperId: number) =>
     post<ProcessResult>(`/papers/${paperId}/process`, {}),
 
-  // 批量入库并自动处理全文
+  // 批量入库（metadata）
   importPapersBatch: (papers: Array<{
     title: string;
     abstract?: string | null;
@@ -319,7 +403,7 @@ export const api = {
     license?: string | null;
     is_open_access?: number;
     domain_score?: number;
-  }>) => post<{
+  } & PaperProvenance>) => post<{
     total: number;
     success_count: number;
     failed_count: number;
@@ -339,10 +423,17 @@ export const api = {
     del<{ deleted: boolean; paper_id: number; title: string }>(`/papers/${paperId}`),
 
   // 论文详情
-  getPaper: (paperId: number) => get<PaperDetail>(`/papers/${paperId}`),
+  getPaper: (paperId: number, signal?: AbortSignal) => get<PaperDetail>(`/papers/${paperId}`, signal),
 
   // 论文全文
-  getPaperText: (paperId: number) => get<PaperText>(`/papers/${paperId}/text`),
+  getPaperText: (paperId: number, signal?: AbortSignal) => get<PaperText>(`/papers/${paperId}/text`, signal),
+  searchPaperText: (paperId: number, query: string, signal?: AbortSignal) =>
+    get<{ paper_id: number; query: string; hits: PaperTextHit[] }>(`/papers/${paperId}/text/search?${new URLSearchParams({ q: query })}`, signal),
+  paperPdfUrl: (paperId: number, page?: number) => `/papers/${paperId}/pdf${page ? `#page=${page}` : ''}`,
+  paperPdfDownloadUrl: (paperId: number) => `/papers/${paperId}/pdf/download`,
+  getPaperPdfPreview: (paperId: number, signal?: AbortSignal) =>
+    get<{ page_count: number }>(`/papers/${paperId}/pdf/preview`, signal),
+  paperPdfPreviewPageUrl: (paperId: number, page: number) => `/papers/${paperId}/pdf/preview/${page}`,
 
   // RAG 问答
   ask: (question: string, top_k = 5) =>
@@ -376,7 +467,7 @@ export const api = {
       method: 'POST',
       body: formData,
     });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `上传失败 (${res.status})`);
+    if (!res.ok) throw new Error(`上传失败 (${res.status})`);
     return (await res.json()) as { paper_id: number; message: string };
   },
 
@@ -388,7 +479,7 @@ export const api = {
       method: 'POST',
       body: formData,
     });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `上传失败 (${res.status})`);
+    if (!res.ok) throw new Error(`上传失败 (${res.status})`);
     return (await res.json()) as { paper_id: number; title: string; message: string };
   },
 };

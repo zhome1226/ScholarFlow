@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Search, MessageCircle, BookOpen, FileText, Loader2, Bot, Wrench, Trash2, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { api, type HealthInfo } from '../lib/api';
+import { type Capabilities, type HealthInfo } from '../lib/api';
 import { ClearAllDialog } from './ClearAllDialog';
 import { Logo } from './Logo';
 
@@ -19,9 +19,10 @@ interface SidebarProps {
   onNavigate: (tab: TabKey) => void;
   health: HealthInfo | null;
   healthLoading: boolean;
+  capabilities: Capabilities;
 }
 
-export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarProps) {
+export function Sidebar({ active, onNavigate, health, healthLoading, capabilities }: SidebarProps) {
   const [toolMenuOpen, setToolMenuOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -40,30 +41,14 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
   };
 
   const handleClearHistory = async () => {
-    localStorage.removeItem('scholarflow_search_state');
-    localStorage.removeItem('scholarflow_agent_session');
     setToolMenuOpen(false);
-    try {
-      await api.clearSessions();
-      showSuccess('已清除前端缓存 + 对话历史');
-    } catch {
-      showSuccess('已清除前端缓存（历史清除失败）');
-    }
+    showSuccess('历史清理未接入，未删除任何数据');
   };
 
   const handleClearAll = async () => {
     setConfirmOpen(false);
-    setClearing(true);
-    try {
-      const res = await api.clearAll();
-      localStorage.removeItem('scholarflow_search_state');
-      localStorage.removeItem('scholarflow_agent_session');
-      showSuccess(res.message);
-    } catch {
-      showSuccess('清除失败，请稍后重试');
-    } finally {
-      setClearing(false);
-    }
+    setClearing(false);
+    showSuccess('清库未接入，未删除任何文献或PDF');
   };
 
   return (
@@ -80,11 +65,14 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
       <nav className="flex-1 px-3 py-4 space-y-0.5">
         {NAV_ITEMS.map((item) => {
           const isActive = active === item.key;
+          const disabled = !capabilities[item.key];
           return (
             <button
               key={item.key}
+              disabled={disabled}
+              title={disabled ? '该功能尚未接入；不会调用模型或处理全文' : item.label}
               onClick={() => onNavigate(item.key)}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all duration-150 group ${
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all duration-150 group disabled:opacity-40 disabled:cursor-not-allowed ${
                 isActive
                   ? 'bg-indigo-50 text-indigo-700 font-medium'
                   : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
@@ -130,7 +118,9 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
             </button>
             <button
               onClick={handleClearHistory}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs text-gray-600 hover:bg-gray-50 transition-colors text-left"
+              disabled
+              title="尚未接入，不清理任何对话"
+              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs text-gray-600 hover:bg-gray-50 transition-colors text-left disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Trash2 className="w-3.5 h-3.5 text-gray-400" />
               <div>
@@ -139,8 +129,10 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
               </div>
             </button>
             <button
+              disabled
+              title="本轮禁用清库，保留全部文献、PDF、索引和对话"
               onClick={() => { setToolMenuOpen(false); setConfirmOpen(true); }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs text-red-500 hover:bg-red-50 transition-colors text-left"
+              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs text-red-500 hover:bg-red-50 transition-colors text-left disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
               <div>
@@ -164,6 +156,11 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
 
       {/* 状态 */}
       <div className="px-4 py-3 border-t border-gray-100 space-y-2">
+        <p className="text-[10px] leading-relaxed text-gray-400">
+          {capabilities.process
+            ? '本地 PDF 可预览并手动处理全文；不自动下载，不调用翻译或问答。'
+            : '当前仅检索与元数据文库；全文处理、翻译和问答未接入。'}
+        </p>
         {healthLoading ? (
           <div className="flex items-center gap-1.5 text-[11px] text-gray-400">
             <Loader2 className="w-3 h-3 animate-spin" />
@@ -175,11 +172,13 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
               label="LLM"
               value={health.llm.model}
               ok={health.llm.status === 'ok'}
+              note={health.llm.status === 'configured_not_tested' ? '已配置，未实测' : ['missing_key', 'not_configured'].includes(health.llm.status) ? '未配置' : undefined}
             />
             <StatusRow
               label="Embedding"
               value={health.embedding.model.split('/').pop() || health.embedding.model}
-              ok={true}
+              ok={health.embedding.status === 'ok' && health.embedding.provider !== 'disabled'}
+              note={health.embedding.provider === 'disabled' ? '未接入' : health.embedding.status !== 'ok' ? '未验证' : undefined}
             />
           </>
         ) : (
@@ -198,13 +197,13 @@ export function Sidebar({ active, onNavigate, health, healthLoading }: SidebarPr
   );
 }
 
-function StatusRow({ label, value, ok }: { label: string; value: string; ok: boolean }) {
+function StatusRow({ label, value, ok, note }: { label: string; value: string; ok: boolean; note?: string }) {
   return (
     <div className="flex items-center justify-between text-[11px]">
       <span className="text-gray-400">{label}</span>
-      <span className="flex items-center gap-1.5 text-gray-600">
-        <span className={`w-1.5 h-1.5 rounded-full ${ok ? 'bg-emerald-500' : 'bg-red-500'}`} />
-        <span className="truncate max-w-[100px]">{value}</span>
+      <span className="flex items-center gap-1.5 text-gray-600" title={note ? `${value}：${note}` : value}>
+        <span className={`w-1.5 h-1.5 rounded-full ${ok ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+        <span className="truncate max-w-[100px]">{value}{note ? ` · ${note}` : ''}</span>
       </span>
     </div>
   );

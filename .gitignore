@@ -60,3 +60,14 @@ frontend/tsconfig.tsbuildinfo
 
 # Docs
 *.docx
+
+# Lightweight local-reading runtime; never add local bibliographic data or state.
+/local_backend/local_data/
+/local_backend/ui_state/
+/local_backend/runs/
+/local_backend/logs/
+/local_backend/.venv/
+/local_backend/.pytest_cache/
+/local_backend/build/
+/local_backend/dist/
+*.egg-info/

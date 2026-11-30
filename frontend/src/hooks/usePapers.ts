@@ -1,36 +1,34 @@
-import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import { useIsMutating, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, type PaperResponse, type StatsResponse } from '../lib/api';
+
+export function useRefreshLibrary() {
+  const queryClient = useQueryClient();
+  return useCallback(() => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['papers'] }),
+    queryClient.invalidateQueries({ queryKey: ['stats'] }),
+  ]), [queryClient]);
+}
 
 /**
  * 文献库数据 hook。
  * 使用 TanStack Query 缓存 papers 和 stats。
  */
-export const LIBRARY_PAGE_SIZE = 50;
-
-export function useRefreshLibrary() {
-  const queryClient = useQueryClient();
-  return () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ['papers'] }),
-    queryClient.invalidateQueries({ queryKey: ['stats'] }),
-  ]);
-}
-
-export function usePapers(page: number) {
+export function usePapers(limit = 50, offset = 0, enabled = true) {
   const refresh = useRefreshLibrary();
+
+  const papers = useQuery<PaperResponse>({
+    queryKey: ['papers', limit, offset],
+    queryFn: () => api.papers(limit, offset),
+    enabled,
+    staleTime: 30_000,
+  });
 
   const stats = useQuery<StatsResponse>({
     queryKey: ['stats'],
-    queryFn: api.stats,
+    queryFn: () => api.stats(),
+    enabled,
     staleTime: 30_000,
-    refetchInterval: (query) => query.state.data?.processing_count ? 2000 : false,
-  });
-
-  const papers = useQuery<PaperResponse>({
-    queryKey: ['papers', page],
-    queryFn: () => api.papers(LIBRARY_PAGE_SIZE, (page - 1) * LIBRARY_PAGE_SIZE),
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    refetchInterval: (query) => stats.data?.processing_count || query.state.data?.papers.some((p) => p.is_processing) ? 2000 : false,
   });
 
   const deletePaper = useMutation({
@@ -38,5 +36,25 @@ export function usePapers(page: number) {
     onSuccess: refresh,
   });
 
-  return { papers, stats, deletePaper, refresh };
+  return { papers, stats, deletePaper };
+}
+
+const LOCAL_PROCESS_KEY = ['process-local-pdf'];
+
+export function useLocalPdfProcessing() {
+  const queryClient = useQueryClient();
+  const refreshLibrary = useRefreshLibrary();
+  const busy = useIsMutating({ mutationKey: LOCAL_PROCESS_KEY }) > 0;
+  const processPaper = useMutation({
+    mutationKey: LOCAL_PROCESS_KEY,
+    mutationFn: api.processPaper,
+    onSettled: (_result, _error, paperId) => {
+      // A failed index can leave successfully extracted pages available to read.
+      void refreshLibrary();
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['paper-text', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['paper-text-search', paperId] });
+    },
+  });
+  return { processPaper, busy };
 }
