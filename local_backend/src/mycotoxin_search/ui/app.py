@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 from threading import Lock
 
@@ -19,15 +20,33 @@ from .scholar_routes import CAPABILITIES, LocalReading, make_router
 from .scholar_search import ScholarSearchService, SearchError
 
 
-HOSTS = {"127.0.0.1:8765", "localhost:8765"}
-ORIGINS = {"http://" + host for host in HOSTS}
+DEFAULT_PORT = 8765
 ADAPTER_REVISION = "local-reading-portable-v1"
 _API_ROOTS = {"api", "papers", "search", "stats", "capabilities", "agent", "ask", "review", "translate", "admin"}
 _BODY_LIMITS = {"/papers/import": 128 * 1024, "/papers/import-batch": 2 * 1024 * 1024}
+_PORT_ERROR = "SCHOLARFLOW_LOCAL_PORT must be an integer from 1024 to 65535."
+
+
+def _validate_port(port: int) -> int:
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError(_PORT_ERROR)
+    return port
+
+
+def _configured_port() -> int:
+    value = os.environ.get("SCHOLARFLOW_LOCAL_PORT")
+    if value is None:
+        return DEFAULT_PORT
+    if not (1 <= len(value) <= 5 and value.isascii() and value.isdigit()):
+        raise ValueError(_PORT_ERROR)
+    return _validate_port(int(value))
 
 
 def create_app(*, project_root: Path | None = None, static_dir: Path | None = None,
-               search_service: ScholarSearchService | None = None) -> FastAPI:
+               search_service: ScholarSearchService | None = None, port: int = DEFAULT_PORT) -> FastAPI:
+    port = _validate_port(port)
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    origins = {f"http://{host}" for host in hosts}
     root = (project_root or settings.project_root()).resolve()
     library = ScholarLibrary(root)
     catalog = ScholarPdfCatalog(root)
@@ -67,10 +86,10 @@ def create_app(*, project_root: Path | None = None, static_dir: Path | None = No
 
     @application.middleware("http")
     async def local_only(request: Request, call_next):
-        if request.headers.get("host", "").lower() not in HOSTS:
-            return JSONResponse({"detail": "仅接受本机固定端口。"}, status_code=400)
+        if request.headers.get("host", "").lower() not in hosts:
+            return JSONResponse({"detail": "仅接受配置端口的本机访问。"}, status_code=400)
         origin = request.headers.get("origin")
-        cross_site = (origin is not None and origin not in ORIGINS) or request.headers.get("sec-fetch-site") == "cross-site"
+        cross_site = (origin is not None and origin not in origins) or request.headers.get("sec-fetch-site") == "cross-site"
         if cross_site and request.url.path.lstrip("/").split("/", 1)[0] in _API_ROOTS:
             return JSONResponse({"detail": "拒绝跨站访问本地接口。"}, status_code=403)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -136,4 +155,4 @@ def create_app(*, project_root: Path | None = None, static_dir: Path | None = No
     return application
 
 
-app = create_app()
+app = create_app(port=_configured_port())

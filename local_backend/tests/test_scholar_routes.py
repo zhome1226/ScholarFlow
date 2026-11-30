@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from mycotoxin_search.ui.app import ADAPTER_REVISION, create_app
+from mycotoxin_search.ui.app import ADAPTER_REVISION, _configured_port, create_app
 from mycotoxin_search.ui.settings import CATALOG_RELATIVE, SEED_RELATIVE
 
 
@@ -96,6 +96,28 @@ def test_fresh_app_is_empty_and_has_no_model_or_job_routes(tmp_path):
         assert client.post("/api/mycotoxin/jobs", json={}).status_code in {404, 405}
     assert not (tmp_path / "runs").exists()
     assert not (tmp_path / "local_data").exists()
+
+
+def test_configured_port_keeps_exact_loopback_host_and_origin(tmp_path, monkeypatch):
+    for invalid in ("", "1023", "65536", "1.2", "１２３４"):
+        monkeypatch.setenv("SCHOLARFLOW_LOCAL_PORT", invalid)
+        with pytest.raises(ValueError, match="SCHOLARFLOW_LOCAL_PORT"):
+            _configured_port()
+    with pytest.raises(ValueError, match="SCHOLARFLOW_LOCAL_PORT"):
+        create_app(project_root=tmp_path, port=0)
+
+    monkeypatch.setenv("SCHOLARFLOW_LOCAL_PORT", "8876")
+    app = create_app(project_root=tmp_path, port=_configured_port())
+    with TestClient(app, base_url="http://127.0.0.1:8876") as client:
+        assert client.get("/health").status_code == 200
+        assert client.get("/health", headers={"Host": "localhost:8876"}).status_code == 200
+        for host in ("127.0.0.1:8765", "wrong.invalid:8876"):
+            assert client.get("/health", headers={"Host": host}).status_code == 400
+        body = {"title": "Synthetic port fixture"}
+        for origin in ("http://127.0.0.1:8765", "http://wrong.invalid:8876"):
+            assert client.post("/papers/import", json=body, headers={"Origin": origin}).status_code == 403
+        assert client.get("/papers").json()["total"] == 0
+        assert client.post("/papers/import", json=body, headers={"Origin": "http://127.0.0.1:8876"}).status_code == 200
 
 
 def test_original_library_numeric_id_pagination_and_honest_detail(original_ui):
