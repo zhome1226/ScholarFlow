@@ -6,7 +6,7 @@
 
 用 ZCode 打开仓库根目录，新建会话后说「下载 DOI 10.1038/s41586-020-2649-2，保存到桌面」或「按 papers.xlsx 逐篇下载并记录结果」。需要 Python 3.12+；首次运行自动准备独立环境，网页下载需要 ZCode 浏览器。无需执行下面的网页启动步骤。
 
-[独立 Skill 目录](.zcode/skills/scholarflow-pdf-fetcher) · [使用说明、迁移到其他项目和可选队列](tools/zcode-scholarflow-bridge/README.md)
+[打开 ZCode 下载 Skill 和使用说明](.zcode/skills/scholarflow-pdf-fetcher)
 
 ## 启动网页（Windows）
 

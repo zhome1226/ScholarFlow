@@ -5,6 +5,8 @@ description: 在 ZCode 中按 DOI 或 Excel、CSV、TSV、TXT 文献清单下载
 
 # 独立文献下载
 
+安装、迁移和对话示例见同目录的 [README.md](README.md)。
+
 默认直接执行用户指定的 DOI 或清单。仅当用户明确说“领取队列”“待命监听”时使用[可选队列模式](references/queue.md)。不要为了直接下载启动 ScholarFlow、安装 MCP 或执行入队命令。
 
 ## 启动一次任务

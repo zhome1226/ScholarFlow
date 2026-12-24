@@ -29,7 +29,7 @@ def main():
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, dest / rel)
     out = dest / "skills" / SKILL.name
-    for pattern in ("SKILL.md", "scripts/*.py", "scripts/*.mjs", "scripts/requirements.txt", "references/*.md"):
+    for pattern in ("SKILL.md", "README.md", "scripts/*.py", "scripts/*.mjs", "scripts/requirements.txt", "references/*.md"):
         for src in SKILL.glob(pattern):
             target = out / src.relative_to(SKILL)
             target.parent.mkdir(parents=True, exist_ok=True)
