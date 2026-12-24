@@ -1,4 +1,4 @@
-"""Build a local ZCode marketplace pinned to this ScholarFlow Python environment."""
+"""Build the optional MCP queue plugin around the standalone ZCode skill."""
 import argparse
 import json
 from pathlib import Path
@@ -7,11 +7,8 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parent
-FILES = (
-    "marketplace.json", "bridge.py", "mcp_stdio.py", "publisher_api.py", "receipt.py",
-    "skills/scholarflow-pdf-fetcher/SKILL.md",
-    "skills/scholarflow-pdf-fetcher/scripts/iab_pdf_autosave.mjs",
-)
+SKILL = ROOT.parents[1] / ".zcode" / "skills" / "scholarflow-pdf-fetcher"
+FILES = ("marketplace.json", "bridge.py", "mcp_stdio.py")
 
 
 def main():
@@ -20,19 +17,23 @@ def main():
     dest = parser.parse_args().output.expanduser().resolve()
     if dest.is_relative_to(ROOT.parents[1]) or dest.exists():
         parser.error("Choose a new directory outside the ScholarFlow checkout.")
-    try:
-        import pypdf
-        from receipt import check_pdf
-    except ImportError:
-        parser.error("Run with the Python interpreter from ScholarFlow's local_backend/.venv.")
+    sys.path.insert(0, str(SKILL / "scripts"))
+    from setup_runtime import ensure_runtime
+    python = ensure_runtime()
 
     manifest = Path(".zcode-plugin/plugin.json")
     config = json.loads((ROOT / manifest).read_text(encoding="utf-8"))
-    config["mcpServers"]["queue"]["command"] = sys.executable
+    config["mcpServers"]["queue"]["command"] = str(python)
     dest.mkdir(parents=True)
     for rel in FILES:
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, dest / rel)
+    out = dest / "skills" / SKILL.name
+    for pattern in ("SKILL.md", "scripts/*.py", "scripts/*.mjs", "scripts/requirements.txt", "references/*.md"):
+        for src in SKILL.glob(pattern):
+            target = out / src.relative_to(SKILL)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
     (dest / manifest).parent.mkdir()
     (dest / manifest).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     print(dest)

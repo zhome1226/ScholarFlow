@@ -96,7 +96,7 @@ def serve(queue):
             requested = params.get("protocolVersion")
             version = requested if isinstance(requested, str) and requested in VERSIONS else "2025-11-25"
             reply(req_id, result={"protocolVersion": version, "capabilities": {"tools": {}},
-                                  "serverInfo": {"name": "scholarflow-pdf-pilot", "version": "0.3.1"}})
+                                  "serverInfo": {"name": "scholarflow-pdf-pilot", "version": "1.0.0"}})
         elif method == "ping":
             reply(req_id, result={})
         elif not initialized:

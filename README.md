@@ -2,7 +2,13 @@
 
 沿用 [ScholarFlow 原版](https://github.com/gamstek/ScholarFlow)的检索、文献库和论文详情界面，默认使用轻量本地后端。支持公开文献检索、入库、导出和已有 PDF 阅读。
 
-## 启动（Windows）
+## 只用 ZCode 下载论文
+
+用 ZCode 打开仓库根目录，新建会话后说「下载 DOI 10.1038/s41586-020-2649-2，保存到桌面」或「按 papers.xlsx 逐篇下载并记录结果」。需要 Python 3.12+；首次运行自动准备独立环境，网页下载需要 ZCode 浏览器。无需执行下面的网页启动步骤。
+
+[独立 Skill 目录](.zcode/skills/scholarflow-pdf-fetcher) · [使用说明、迁移到其他项目和可选队列](tools/zcode-scholarflow-bridge/README.md)
+
+## 启动网页（Windows）
 
 先安装 **Python 3.12** 和 **Node.js 22**，确保终端能找到 Python 和 `npm`。普通克隆后，双击根目录的 `start.bat`，也可在 PowerShell 运行：
 
@@ -22,7 +28,6 @@ cd ScholarFlow
 - 有权使用的本地 PDF 可在论文详情预览、另存。点击「处理全文」才为这一篇提取文字，之后可以按页阅读、搜索本篇关键词并定位原页。
 - 可选安装 Poppler（将 `pdfinfo` 和 `pdftoppm` 加入 PATH）以在详情页逐页预览。无 Poppler 时可用浏览器自身的 PDF 阅读或另存；扫描件不会自动 OCR。
 - 网页不自动下载全文，不启用模型初筛、翻译、问答或综述。
-- 可选：[ZCode 文献下载 Skill](tools/zcode-scholarflow-bridge/README.md)。单独启用后，可按 DOI 和题名领取本地队列任务，下载有权访问的 PDF，核验后导出。启动 ScholarFlow 不会安装或运行插件。
 
 ### 关联已有 PDF（可选）
 

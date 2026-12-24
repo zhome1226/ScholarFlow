@@ -13,6 +13,13 @@ import sys
 import time
 from urllib.parse import quote
 
+PLUGIN_DIR = Path(__file__).resolve().parent
+SKILLS = PLUGIN_DIR / "skills"
+if not (SKILLS / "scholarflow-pdf-fetcher" / "SKILL.md").is_file():
+    SKILLS = PLUGIN_DIR.parents[1] / ".zcode" / "skills"
+SCRIPTS = SKILLS / "scholarflow-pdf-fetcher" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
 from mcp_stdio import BridgeError, REASONS, serve
 from receipt import MAX_BYTES, check_pdf
 from publisher_api import classify_doi, fetch_via_official_api, get_masked_key_status, normalize_doi
@@ -22,7 +29,6 @@ QUEUE_TTL = 30 * 60
 ATTEMPT_TTL = 8 * 60
 ACTIVE = ("queued", "claimed", "paused", "needs_reconcile", "verified", "cancelled_unconfirmed")
 PUBLIC = "job_id, doi, title, status, reason, created, updated, deadline, pages, bytes, sha256"
-PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 def require_plain(path: Path, kind: str):
@@ -139,7 +145,7 @@ class Queue:
             job = self._public(db, job_id)
         pub_info = classify_doi(job["doi"])
         fast_script_path = (
-            str(PLUGIN_DIR / "skills" / "scholarflow-pdf-fetcher" / "scripts" / "iab_pdf_autosave.mjs")
+            str(SCRIPTS / "iab_pdf_autosave.mjs")
             if pub_info["fast_script"] == "sciencedirect_iab" else None
         )
         api_keys_configured = any(item["configured"] for item in get_masked_key_status(self.root))
