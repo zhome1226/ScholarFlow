@@ -21,7 +21,8 @@ cd ScholarFlow
 - 首次启动是空文库。从 Europe PMC、PubMed 检索公开题名和摘要，去重、入库，导出 CSV、RIS 或 JSONL。检索不调用模型。
 - 有权使用的本地 PDF 可在论文详情预览、另存。点击「处理全文」才为这一篇提取文字，之后可以按页阅读、搜索本篇关键词并定位原页。
 - 可选安装 Poppler（将 `pdfinfo` 和 `pdftoppm` 加入 PATH）以在详情页逐页预览。无 Poppler 时可用浏览器自身的 PDF 阅读或另存；扫描件不会自动 OCR。
-- 本版不自动下载全文，不启用模型初筛、翻译、问答或综述。
+- 网页不自动下载全文，不启用模型初筛、翻译、问答或综述。
+- 可选：[ZCode 文献下载 Skill](tools/zcode-scholarflow-bridge/README.md)。单独启用后，可按 DOI 和题名领取本地队列任务，下载有权访问的 PDF，核验后导出。启动 ScholarFlow 不会安装或运行插件。
 
 ### 关联已有 PDF（可选）
 

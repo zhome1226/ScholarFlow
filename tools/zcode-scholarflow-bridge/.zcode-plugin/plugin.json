@@ -1,0 +1,13 @@
+{
+  "name": "scholarflow-pdf-pilot",
+  "version": "0.3.1",
+  "description": "Lightweight 3-tier ScholarFlow PDF queue, silent standby watch mode, official publisher APIs, fast ScienceDirect IAB script, and verified receipts",
+  "mcpServers": {
+    "queue": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["${ZCODE_PLUGIN_ROOT}/bridge.py", "mcp"],
+      "timeoutMs": 360000
+    }
+  }
+}

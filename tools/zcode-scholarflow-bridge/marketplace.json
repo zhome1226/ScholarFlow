@@ -1,0 +1,10 @@
+{
+  "name": "scholarflow-local-pilot",
+  "owner": {"name": "ScholarFlow Local"},
+  "plugins": [{
+    "name": "scholarflow-pdf-pilot",
+    "source": "./",
+    "description": "Lightweight 3-tier PDF queue, silent standby watch mode, official publisher APIs, unified skill, and verified receipts",
+    "version": "0.3.1"
+  }]
+}
